@@ -194,6 +194,7 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 
 MAX_REPEAT = 100
 MAX_HOLD_S = 60
+MIN_PINCH_SCALE, MAX_PINCH_SCALE = 0.1, 10
 _MAX_SCREEN_PX = 16_384
 _MAX_WAIT_S = 3600
 _NO_AOI = (0.0, 0.0, 100.0, 100.0)
@@ -202,7 +203,7 @@ _MAX_BACKGROUND_S = 60
 _ORIENTATIONS = ("portrait", "landscape")
 
 
-def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
+def _bounded(value: Any, name: str, low: float, high: float, parse: Callable[[Any], Any] = int) -> Any:
     """``value`` parsed by ``parse``; E0403 unless it is a number from ``low`` to ``high`` (NaN never is)."""
     try:
         number = parse(value)
@@ -233,14 +234,24 @@ def _seconds(value: Any, name: str) -> float:
     return _bounded(value, name, 0, MAX_HOLD_S, float)
 
 
+def _scale(value: Any) -> float:
+    """A pinch's scale: how many times the gap between the fingers grows, from 0.1 to 10 and never 1."""
+    scale = _bounded(value, "scale", MIN_PINCH_SCALE, MAX_PINCH_SCALE, float)
+    if scale == 1:
+        raise OpticsError(Code.E0403, message="'scale' of 1 moves no finger: use above 1 to zoom in or below 1 to zoom out")
+    return scale
+
+
 HEAL_GUIDE = HealGuide(
     target="""\
 `press_element` is the main tool: give it the target's visible text and the framework locates it \
 through its full ladder (XPath -> text -> OCR -> image), so naming a target by its visible text is \
 more reliable than coordinates. Take exact text, content-desc or resource id from the condensed \
 hierarchy. When CURRENT SCREEN rows are listed, put the ref of the element of `press_element`, \
-`long_press_element` or `enter_text` in `target` instead, and leave it out of `params`. `long_press_element` holds \
-the press, which opens a menu or picks an item up instead of tapping it: use it only to recover a failed long press.
+`long_press_element`, `pinch_element` or `enter_text` in `target` instead, and leave it out of `params`. \
+`long_press_element` holds the press, which opens a menu or picks an item up instead of tapping it: use it only to \
+recover a failed long press. `pinch_element` spreads two fingers (scale above 1) or brings them together (below 1) \
+on the element, to zoom a map or a photo: use it only to recover a failed pinch.
 
 A failed keyword's typed value shows only as `<value>`. To recover it, call `enter_text` with the \
 field in `target` and `<value>` as the text: the framework types the value there. Other text is typed as written.""",
@@ -337,6 +348,7 @@ class ActionKeyword:
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
             "long_press_element": self.long_press_element,
+            "pinch_element": self.pinch_element,
             "enter_text": self.enter_text,
             "scroll": self.scroll,
             "swipe_by_percentage": self.swipe_by_percentage,
@@ -903,6 +915,36 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "long_press_element", act, (duration,),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def pinch_element(
+        self, element: str, scale: str = "2", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
+        aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Touch an element with two fingers and spread them to zoom in, or bring them together to zoom out, as a person
+        zooms a map or a photo. The fingers stay on the part of the element on the screen, so a small element pinches
+        less than ``scale`` asks.
+
+        :param element: The element to pinch (text, xpath or image).
+        :param scale: How many times the gap between the fingers grows: above 1 zooms in, below 1 zooms out, from
+            0.1 to 10. Default: 2.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the pinch.
+        """
+        factor = _scale(scale)
+
+        def act(located: Any) -> None:
+            internal_logger.info(f"Pinching '{element}' by {factor}")
+            self.driver.pinch(located, factor, event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (scale,),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 

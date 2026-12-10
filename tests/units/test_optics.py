@@ -119,4 +119,6 @@ def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(
     optics = optics_over(action_keyword=phone_keywords(phone, tmp_path).action_keyword)
     optics.long_press_element("Groceries", duration="2.5", index="1", event_name="held")
     optics.drag_element(["Milk", "Groceries"], ["Archive", "Done"], target_index="1", event_name="moved")
-    assert (phone.holds, phone.drags, phone.named) == ([((50, 40), 2.5)], [((50, 20), (50, 80))], ["held", "moved"])
+    optics.pinch_element(["Map", "Groceries"], scale="0.5", index="1", event_name="zoomed out")
+    assert (phone.holds, phone.drags, phone.pinches, phone.named) == (
+        [((50, 40), 2.5)], [((50, 20), (50, 80))], [((50, 40), 0.5)], ["held", "moved", "zoomed out"])

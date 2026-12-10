@@ -31,13 +31,14 @@ from appium.options.android.uiautomator2.base import UiAutomator2Options
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.webdriver.common.action_chains import ActionChains  # type: ignore
 from selenium.webdriver.common.actions.action_builder import ActionBuilder  # type: ignore
+from selenium.webdriver.common.actions.pointer_actions import PointerActions  # type: ignore
 from selenium.webdriver.common.actions.pointer_input import PointerInput  # type: ignore
 from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from selenium.webdriver.remote.command import Command
 from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
-from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, StepObservation, part_inside, pinch_fingers
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -90,6 +91,10 @@ _SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)
 _TOUCH_DRAG_HOLD_S = 1.0
 _DRAG_MOVE_MS = 1000
 _DROP_PAUSE_S = 0.5
+# Both fingers rest a moment after they land, so the app sees one two-finger touch before it moves, and before they
+# lift, so a map zooms to where they stopped instead of flinging on.
+_PINCH_REST_S = 0.1
+_PINCH_MOVE_MS = 600
 _XA11Y_CHORD = "xa11y: chord"
 _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
@@ -336,19 +341,9 @@ def _wheel(driver: WebDriver, x: float, y: float, dx: float, dy: float) -> None:
     ActionChains(driver).scroll_from_origin(ScrollOrigin.from_viewport(int(x), int(y)), int(dx), int(dy)).perform()
 
 
-def _part_inside(rect: dict, area: dict) -> dict | None:
-    if not (rect["x"] < area["x"] + area["width"] and rect["x"] + rect["width"] > area["x"]
-            and rect["y"] < area["y"] + area["height"] and rect["y"] + rect["height"] > area["y"]):
-        return None
-    left, top = max(rect["x"], area["x"]), max(rect["y"], area["y"])
-    right = min(rect["x"] + rect["width"], area["x"] + area["width"])
-    bottom = min(rect["y"] + rect["height"], area["y"] + area["height"])
-    return {"x": left, "y": top, "width": right - left, "height": bottom - top}
-
-
 def largest_part(rect: dict, areas: list[dict]) -> dict | None:
     """The part of the rect inside the area that holds most of it, the first such area on a tie; None if no area holds any."""
-    parts = [part for area in areas if (part := _part_inside(rect, area)) is not None]
+    parts = [part for area in areas if (part := part_inside(rect, area)) is not None]
     return max(parts, key=lambda part: part["width"] * part["height"], default=None)
 
 
@@ -2229,6 +2224,24 @@ class Appium(DriverInterface):
         pointer.pause(_DROP_PAUSE_S).pointer_up()
         internal_logger.debug(f"Dragging from ({x}, {y}) to ({to_x}, {to_y})")
         self._perform_gesture(actions, "drag", event_name)
+
+    @supported_on(*MOBILE)
+    def pinch(self, target: Any, scale: float, event_name: Optional[str] = None) -> None:
+        if isinstance(target, tuple):
+            centre, area = (int(target[0]), int(target[1])), self.app_area()
+        else:
+            area = self._visible_part(target)
+            centre = (area["x"] + area["width"] // 2, area["y"] + area["height"] // 2)
+        start, end = pinch_fingers(centre, area, scale)
+        actions = ActionBuilder(self._require_driver(), mouse=PointerInput(interaction.POINTER_TOUCH, "finger"), duration=0)
+        fingers = (actions.pointer_action, PointerActions(actions.add_pointer_input(interaction.POINTER_TOUCH, "finger2"), duration=0))
+        # One action sequence per finger, the same steps in each, so the server moves both fingers at once.
+        for finger, (x, y), (to_x, to_y) in zip(fingers, start, end):
+            finger.move_to_location(round(x), round(y)).pointer_down().pause(_PINCH_REST_S)
+            finger.source.create_pointer_move(duration=_PINCH_MOVE_MS, x=round(to_x), y=round(to_y), origin="viewport")
+            finger.pause(_PINCH_REST_S).pointer_up()
+        internal_logger.debug(f"Pinching at {centre} from {start} to {end}")
+        self._perform_gesture(actions, "pinch", event_name)
 
     def _gesture_point(self, located: Any) -> tuple[int, int]:
         """Where a gesture touches ``located``: a point as it is, an element at the centre of its visible part."""

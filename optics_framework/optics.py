@@ -852,6 +852,33 @@ class Optics:
             event_name=cast(Optional[str], event_name),
         )
 
+    @keyword("Pinch Element")
+    @fallback_params
+    def pinch_element(
+        self,
+        element: fallback_str,
+        scale: fallback_str = "2",
+        index: fallback_str = "0",
+        aoi_x: fallback_str = "0",
+        aoi_y: fallback_str = "0",
+        aoi_width: fallback_str = "100",
+        aoi_height: fallback_str = "100",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Spread two fingers on an element to zoom in (``scale`` above 1), or bring them together to zoom out."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.pinch_element(
+            element=cast(str, element),
+            scale=cast(str, scale),
+            index=cast(str, index),
+            aoi_x=cast(str, aoi_x),
+            aoi_y=cast(str, aoi_y),
+            aoi_width=cast(str, aoi_width),
+            aoi_height=cast(str, aoi_height),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Press By Percentage")
     @fallback_params
     def press_by_percentage(

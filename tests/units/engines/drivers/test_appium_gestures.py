@@ -74,3 +74,49 @@ def test_a_tv_has_no_pointer_for_a_gesture(monkeypatch, gesture):
         gesture(driver)
     assert refused.value.code == Code.E0105
     assert (driver.supports("long_press"), driver.supports("drag"), server.commands("actions")) == (False, False, [])
+
+
+def fingers(server):
+    """Each finger of the pinch the server got: where it lands and where it lifts."""
+    (_, payload), = server.commands("actions")
+    return [(pointer["id"], pointer["parameters"]["pointerType"], [(a["x"], a["y"]) for a in pointer["actions"] if a["type"] == "pointerMove"])
+            for pointer in payload["actions"]]
+
+
+@pytest.mark.parametrize(("scale", "left", "right"), [
+    pytest.param(2, [(300, 450), (100, 450)], [(700, 450), (900, 450)], id="spread to zoom in"),
+    pytest.param(0.5, [(100, 450), (300, 450)], [(900, 450), (700, 450)], id="pinch to zoom out"),
+])
+def test_a_pinch_moves_two_fingers_at_once_across_the_element(monkeypatch, scale, left, right):
+    server = AppiumServer(WINDOWS, page=PAGE)
+    started_driver(monkeypatch, server, ANDROID).pinch(row(server, "Groceries"), scale)
+    # Groceries is 1000 wide and 100 high: the fingers move in a row through its middle, (500, 450), the wide gap
+    # reaching 4/5 of the way to its edges.
+    assert fingers(server) == [("finger", "touch", left), ("finger2", "touch", right)]
+    finger = server.commands("actions")[0][1]["actions"][0]["actions"]
+    assert [a["type"] for a in finger] == ["pointerMove", "pointerDown", "pause", "pointerMove", "pause", "pointerUp"]
+
+
+def test_a_pinch_at_a_point_uses_the_screen_around_it_and_the_axis_with_more_room(monkeypatch):
+    server = AppiumServer(WINDOWS, page=PAGE)
+    driver = started_driver(monkeypatch, server, ANDROID)
+    width = driver.app_area()["width"]
+    driver.pinch((width // 2, 200), 4)
+    # 200 from the top, the point has more room across than up and down.
+    wide = round(width // 2 * 0.8)
+    assert fingers(server)[1][2] == [(width // 2 + wide // 4, 200), (width // 2 + wide, 200)]
+
+
+def test_a_pinch_never_lets_the_fingers_meet(monkeypatch):
+    server = AppiumServer(WINDOWS, page=PAGE)
+    started_driver(monkeypatch, server, ANDROID).pinch(row(server, "Groceries"), 0.01)
+    assert fingers(server)[0][2] == [(100, 450), (480, 450)]
+
+
+def test_a_desktop_and_a_tv_have_no_two_fingers_to_pinch(monkeypatch):
+    for capabilities in (MAC, TIZEN):
+        server = AppiumServer(WINDOWS)
+        driver = appium_driver(monkeypatch, server, capabilities)
+        with pytest.raises(OpticsError) as refused:
+            driver.pinch((10, 10), 2)
+        assert (refused.value.code, driver.supports("pinch"), server.commands("actions")) == (Code.E0105, False, [])

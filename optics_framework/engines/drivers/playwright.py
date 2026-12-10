@@ -33,7 +33,7 @@ from optics_framework.common.caller_policy import (
     resolve_remote_cdp_url,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation, part_inside, pinch_fingers
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -73,6 +73,8 @@ _NEARBY_FIELD_JS = """(el, selector) => {
 }"""
 # The mouse moves of a drag between its ends: some browsers fire an HTML5 dragover only on a second move.
 _DRAG_STEPS = 10
+# The touch moves of a pinch, so a page that zooms as the fingers move sees them move.
+_PINCH_STEPS = 10
 
 
 def _unused_path(target: pathlib.Path) -> pathlib.Path:
@@ -1389,9 +1391,62 @@ class Playwright(DriverInterface):
                 return x, y
         raise OpticsError(Code.E0401, message="The element is outside the page's view, so the drag cannot reach it.")
 
+    def pinch(self, target: Any, scale: float, event_name=None):
+        if not self._can_pinch():
+            raise OpticsError(
+                Code.E0105,
+                message="Playwright pinches only on a touch screen in Chromium, which takes two fingers at once. "
+                "Use a phone profile such as `device: Pixel 7` with `browser: chromium`, or a phone through Appium.",
+            )
+        self.run(self._pinch_async(target, scale), timeout_s=self._call_budget_s(self.element_timeout_s()))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    def _can_pinch(self) -> bool:
+        """Only Chromium sends a touch of two fingers (CDP's ``Input.dispatchTouchEvent``), and only a touch profile's
+        page reads it as touches."""
+        return self._has_touch() and self._setting("browser", "chromium") == "chromium"
+
+    async def _pinch_async(self, target: Any, scale: float):
+        view = await self._viewport()
+        screen = {"x": 0, "y": 0, "width": view["width"], "height": view["height"]}
+        if isinstance(target, tuple):
+            centre, area = target, screen
+        else:
+            # The fingers stay on the part of the element in the view, as a point is where a screenshot saw it.
+            box = await self._as_locator(target).bounding_box(timeout=self.element_timeout_s() * 1000)
+            area = part_inside(box, screen) if box else None
+            if area is None:
+                raise OpticsError(Code.E0401, message="The element is outside the page's view, so the pinch cannot reach it.")
+            centre = (area["x"] + area["width"] / 2, area["y"] + area["height"] / 2)
+        start, end = pinch_fingers(centre, area, scale)
+        page = self.page
+        cdp = await page.context.new_cdp_session(page)
+
+        async def touch(kind: str, fingers) -> None:
+            points = [{"x": x, "y": y, "id": i} for i, (x, y) in enumerate(fingers)]
+            await cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+
+        try:
+            await touch("touchStart", start)
+            try:
+                for step in range(1, _PINCH_STEPS + 1):
+                    t = step / _PINCH_STEPS
+                    await touch("touchMove", [(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) for a, b in zip(start, end)])
+            finally:
+                # Lift both fingers also after a move fails, so the page is left with no touch down.
+                if not page.is_closed():
+                    await touch("touchEnd", [])
+        finally:
+            with contextlib.suppress(PlaywrightError):
+                await cdp.detach()
+
     def supports(self, capability: str) -> bool:
-        """A touch profile refuses a long press and a drag; browsers without clipboard permissions refuse clipboard."""
+        """A touch profile refuses a long press and a drag, and only a touch profile in Chromium pinches; browsers
+        without clipboard permissions refuse clipboard."""
         if capability in ("long_press", "drag") and self._has_touch():
+            return False
+        if capability == "pinch" and not self._can_pinch():
             return False
         if capability in self._CLIPBOARD_METHODS and self._setting("browser", "chromium") not in self._CLIPBOARD_PERMISSIONS:
             return False

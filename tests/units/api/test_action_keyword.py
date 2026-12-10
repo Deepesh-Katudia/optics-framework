@@ -30,6 +30,21 @@ class TestLongPressElement:
         assert (refused.value.code, phone.lookups, phone.holds) == (Code.E0403, [], [])
 
 
+class TestPinchElement:
+    @pytest.mark.parametrize("scale", ["2", "0.5", "10", "0.1"])
+    def test_the_element_it_pinches_and_by_how_much(self, keywords, scale):
+        phone, action = keywords(Node("Map", (50, 50)))
+        action.pinch_element("Map", scale=scale)
+        assert phone.pinches == [((50, 50), float(scale))]
+
+    @pytest.mark.parametrize("scale", ["1", "0", "0.09", "11", "-2", "big", "nan"])
+    def test_a_scale_that_moves_no_finger_or_is_out_of_range_is_refused_before_the_lookup(self, keywords, scale):
+        phone, action = keywords(Node("Map", (50, 50)))
+        with pytest.raises(OpticsError) as refused:
+            action.pinch_element("Map", scale=scale)
+        assert (refused.value.code, phone.lookups, phone.pinches) == (Code.E0403, [], [])
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 

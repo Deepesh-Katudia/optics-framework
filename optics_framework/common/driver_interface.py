@@ -31,6 +31,52 @@ def _only_refuses(method: Callable[..., Any]) -> bool:
     return len(body) == 1 and ast.unparse(body[0]).startswith(("raise NotImplementedError", "self._unsupported("))
 
 
+Point = tuple[float, float]
+
+
+def part_inside(rect: dict, area: dict) -> dict | None:
+    """The part of ``rect`` inside ``area``, each an ``x``, ``y``, ``width`` and ``height``; None if they do not overlap."""
+    if not (rect["x"] < area["x"] + area["width"] and rect["x"] + rect["width"] > area["x"]
+            and rect["y"] < area["y"] + area["height"] and rect["y"] + rect["height"] > area["y"]):
+        return None
+    left, top = max(rect["x"], area["x"]), max(rect["y"], area["y"])
+    right = min(rect["x"] + rect["width"], area["x"] + area["width"])
+    bottom = min(rect["y"] + rect["height"], area["y"] + area["height"])
+    return {"x": left, "y": top, "width": right - left, "height": bottom - top}
+
+
+# How far toward the nearer edge of its area the wide end of a pinch reaches, and the least half gap that keeps two
+# fingers from touching as one.
+_PINCH_REACH = 0.8
+PINCH_MIN_HALF_GAP_PX = 20
+
+
+def pinch_fingers(centre: Point, area: dict, scale: float) -> tuple[tuple[Point, Point], tuple[Point, Point]]:
+    """Where two fingers start and where they end to pinch at ``centre``, inside ``area`` (``x``, ``y``, ``width``,
+    ``height``), so the gap between them grows ``scale`` times, or shrinks below 1.
+
+    The fingers sit on either side of ``centre`` along the axis with more room. The wide gap reaches 4/5 of the way to
+    the nearer edge of ``area``, and the narrow gap is ``scale`` (or 1/``scale``) of it, but its half is never under
+    ``PINCH_MIN_HALF_GAP_PX``, so a small area pinches less than ``scale`` asks rather than not at all."""
+    x, y = centre
+    room_x = min(x - area["x"], area["x"] + area["width"] - x)
+    room_y = min(y - area["y"], area["y"] + area["height"] - y)
+    wide = max(room_x, room_y) * _PINCH_REACH
+    if wide <= PINCH_MIN_HALF_GAP_PX:
+        raise OpticsError(
+            Code.E0401,
+            message=f"There is no room to pinch at ({x:.0f}, {y:.0f}): two fingers need more than "
+                    f"{2 * PINCH_MIN_HALF_GAP_PX / _PINCH_REACH:.0f} pixels across the element.",
+        )
+    narrow = max(wide * min(scale, 1 / scale), PINCH_MIN_HALF_GAP_PX)
+    first, last = (narrow, wide) if scale > 1 else (wide, narrow)
+
+    def apart(half: float) -> tuple[Point, Point]:
+        return ((x - half, y), (x + half, y)) if room_x >= room_y else ((x, y - half), (x, y + half))
+
+    return apart(first), apart(last)
+
+
 class ScreenChange(StrEnum):
     """A change to how the screen shows the app that leaves the app's own state alone, except ``RELOAD``."""
 
@@ -367,6 +413,11 @@ class DriverInterface(ABC):
     def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
         """Press ``source``, move to ``target`` while pressed and release there; each is a located element or an ``(x, y)`` point."""
         self._unsupported("drag")
+
+    def pinch(self, target: Any, scale: float, event_name: Optional[str] = None) -> None:
+        """Touch ``target``, a located element or an ``(x, y)`` point, with two fingers and move them apart until their
+        gap is ``scale`` times as wide (above 1, to zoom in) or together (below 1, to zoom out); see ``pinch_fingers``."""
+        self._unsupported("pinch")
 
     def window_titles(self) -> list[str]:
         """The titles of the app's windows, or a browser's tabs, the one the session acts on first."""
